@@ -9,10 +9,10 @@ Sessions, lines, tokens, commits, streaks and a contribution calendar for Claude
 
 [![CI](https://github.com/malinatrash/vibecoder/actions/workflows/ci.yml/badge.svg)](https://github.com/malinatrash/vibecoder/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-38BDF8.svg)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
-![Rust](https://img.shields.io/badge/rust-1.95%2B-orange)
+[![Release](https://img.shields.io/github/v/release/malinatrash/vibecoder?color=38BDF8)](https://github.com/malinatrash/vibecoder/releases/latest)
+![Platforms](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)
 
-<img src="docs/screenshots/board.png" alt="The board: activity calendar, totals, prompts over time, agents, achievements and recent sessions" width="100%" />
+<img src="docs/screenshots/board.jpg" alt="The board in glass: activity calendar, totals, prompts over time, agents, achievements and recent sessions" width="100%" />
 
 </div>
 
@@ -22,7 +22,7 @@ Every agent keeps its own diary in its own format, and some of them throw old pa
 
 ## What is on the board
 
-- **Activity calendar.** 53 weeks of cells, shaded by prompts, lines, tokens or things shipped. Click a day and the whole board shows only that day.
+- **Activity calendar.** A year of cells, up to two in a wide window, shaded by prompts, lines, tokens or things shipped. Click a day and the whole board shows only that day.
 - **Totals.** Lines written, prompts, tokens, and what was shipped: commits, pushes and pull requests made by agents.
 - **Rhythm.** Agent hours, the longest run, the most sessions working at once, current and best streak, time of day.
 - **Shares.** Agents, languages, projects and models.
@@ -30,29 +30,45 @@ Every agent keeps its own diary in its own format, and some of them throw old pa
 - **In perspective.** Your code as a stack of paper, as hours of typing, and as copies of War and Peace.
 - **Manners.** How often you said thanks, how often you swore, and how often you cut an agent off.
 
-Filter everything by period and by agent. Light and dark themes.
+Filter everything by period and by agent. Light and dark themes, both made of glass over a blue sky.
 
-<img src="docs/screenshots/light.png" alt="The same board in the light theme" width="100%" />
+<img src="docs/screenshots/light.jpg" alt="The same board in the light theme" width="100%" />
 
 ## Build your own board
 
-Press **Customize**, then drag widgets around, resize them by the corner, remove them or bring them back from the **Widgets** menu. The layout is saved.
+Press **Customize**, then drag cards around, resize them by the corner, remove them or bring them back from the **Widgets** menu. The layout is saved.
 
-<img src="docs/screenshots/customize.png" alt="Customize mode: every widget can be moved, resized and removed" width="100%" />
+<img src="docs/screenshots/customize.jpg" alt="Customize mode: every widget can be moved, resized and removed" width="100%" />
 
 ## Install
 
-There are no signed builds yet, so build the app yourself. You need macOS, Xcode command line tools and Rust 1.95 or newer.
+Take the package for your system from the [latest release](https://github.com/malinatrash/vibecoder/releases/latest):
+
+| System | Package |
+|---|---|
+| macOS 12 or newer, Apple silicon and Intel | `macos-universal.dmg` |
+| Windows 10 or newer | `windows-x64-setup.exe` or `windows-arm64-setup.exe`; the `.zip` needs no installation |
+| Debian, Ubuntu and relatives | `linux-x86_64.deb` or `linux-aarch64.deb` |
+| Any other Linux | `.AppImage`, or `.tar.gz` with the bare program |
+
+The packages are not signed with a paid certificate, so the system warns you the first time:
+
+- **macOS:** try to open the app once, then allow it in System Settings, Privacy & Security, with **Open Anyway**.
+- **Windows:** in the SmartScreen window press **More info**, then **Run anyway**.
+
+You need a GPU with Metal, DirectX 12 or Vulkan. Any computer of the last ten years has one.
+
+### Build it yourself
+
+You need Rust 1.95 or newer. On Linux also `libxkbcommon-dev` and `libwayland-dev`.
 
 ```bash
 git clone https://github.com/malinatrash/vibecoder.git
 ```
 
 ```bash
-cd vibecoder && packaging/macos.sh
+cd vibecoder && cargo run --release
 ```
-
-The app appears in `target/release/bundle/Vibecoder.app`. Move it to Applications and open it.
 
 Want to look around first? This opens the board with made-up data and touches nothing of yours:
 
@@ -77,7 +93,7 @@ cargo run --release -- --stats
 | JetBrains AI and Air | `aia-task-history` in the JetBrains settings folder |
 | Copilot CLI | `~/.copilot/session-store.db` |
 
-Vibecoder reads new entries when it starts and then once a minute. It never writes to these files.
+The folders are the same on every system; on Windows `~` is your user folder. Vibecoder reads new entries when it starts and then once a minute. It never writes to these files.
 
 A few things worth knowing:
 
@@ -86,13 +102,13 @@ A few things worth knowing:
 - **Codex** reports one token total per thread, so it lands on the thread's last day.
 - **JetBrains AI** leaves little behind, mostly the fact that a session took place.
 - **Agent hours** add up the time sessions were busy. A pause longer than five minutes ends a run.
-- **OpenCode** support is tested on a synthetic database only. If your numbers look off, please open an issue.
+- **OpenCode** support is tested on a synthetic database only, and on Windows and Linux so are all the others. If your numbers look off, please open an issue.
 
 ## Privacy
 
 Nothing leaves your machine: there is no server, no telemetry, and the app makes no network requests. The archive holds counts, dates, session titles, and the names of projects, languages, models and tools. It does not hold your prompts, replies or code. Some agents name a session after its first prompt, so a title can repeat a line of it.
 
-The archive and the layout live in `~/Library/Application Support/Vibecoder`. Delete the folder to start over; days whose original logs are already gone will not come back.
+The archive and the layout live in the `Vibecoder` folder inside `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.local/share` on Linux. Delete the folder to start over; days whose original logs are already gone will not come back.
 
 ## Development
 
@@ -108,19 +124,27 @@ cargo clippy --all-targets -- --deny warnings
 src/agents/     one adapter per agent, plus languages, projects, shell commands and mood
 src/archive/    the local archive: events, titles, reading positions
 src/stats/      totals, shares, rhythm, achievements
-src/board/      the grid: widgets, their sizes, the standard layout
+src/board/      the grid: widgets, their sizes, how cards make room for each other
 src/widgets/    what each widget draws
 src/app/        the window: toolbar, cards, background sync
+src/theme.rs    glass, colors, icons
 src/demo.rs     made-up data for --demo
+packaging/      one script per system
 ```
 
 To add an agent, write an adapter that turns its logs into events and list it in `src/agents/mod.rs`. To add a widget, describe it in `src/board/widget.rs` and draw it in `src/widgets`.
 
-Screenshots in this file are rendered from the demo data:
+Screenshots in this file are rendered from the demo data, without a window:
 
 ```bash
-cargo run --features screenshot -- --demo --screenshot board.png --size 1280x1360
+cargo run -- --demo --screenshot board.png --size 1280x1360
 ```
+
+A tag like `v0.2.0` builds, tries out and publishes the packages for every system.
+
+## Thanks
+
+The glass is drawn by [rust-glass](https://github.com/MasterKPG/rust-glass), the icons come from [Lucide](https://lucide.dev).
 
 ## License
 

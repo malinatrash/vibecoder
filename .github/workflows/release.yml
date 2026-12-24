@@ -1,0 +1,120 @@
+# A tag like v0.2.0 builds the packages for every system and publishes them as a release.
+# Started by hand, it only builds them and keeps them with the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, name: macos }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: windows-11-arm, name: windows-arm64 }
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+      - if: runner.os != 'macOS'
+        run: cargo install --locked cargo-packager@0.11.8
+
+      - if: runner.os == 'macOS'
+        run: packaging/macos.sh universal
+      - if: runner.os == 'Linux'
+        run: packaging/linux.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/windows.ps1
+
+      # Every package is unpacked or installed as a user would do it, and has to draw a board.
+      - name: Try the macOS packages
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -mountpoint /tmp/vibecoder target/bundle/*.dmg
+          codesign --verify --deep --strict /tmp/vibecoder/Vibecoder.app
+          lipo -archs /tmp/vibecoder/Vibecoder.app/Contents/MacOS/vibecoder
+          /tmp/vibecoder/Vibecoder.app/Contents/MacOS/vibecoder --demo --screenshot board.png
+      - name: Try the Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./target/bundle/*.deb
+          vibecoder --demo --stats
+          vibecoder --demo --screenshot board.png
+          chmod +x target/bundle/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 target/bundle/*.AppImage --demo --stats
+          tar -tzf target/bundle/*.tar.gz
+      - name: Try the Windows packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item target\bundle\*-setup.exe
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          $program = Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Depth 3 -Filter vibecoder.exe | Select-Object -First 1
+          if (-not $program) { throw 'the installer left no vibecoder.exe' }
+          $run = Start-Process -Wait -PassThru -FilePath $program.FullName -ArgumentList '--demo', '--screenshot', 'board.png'
+          if ($run.ExitCode -ne 0 -or -not (Test-Path board.png)) { throw "vibecoder ended with $($run.ExitCode)" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.name }}
+          path: |
+            target/bundle/*.dmg
+            target/bundle/*.zip
+            target/bundle/*.exe
+            target/bundle/*.deb
+            target/bundle/*.AppImage
+            target/bundle/*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: try-${{ matrix.name }}
+          path: board.png
+          retention-days: 14
+
+  publish:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Checksums
+        working-directory: packages
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v version="${GITHUB_REF_NAME#v}" '/^## /{show = ($2 == version); next} show' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --title "Vibecoder ${GITHUB_REF_NAME#v}" --notes-file notes.md packages/*

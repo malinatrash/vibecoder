@@ -16,26 +16,36 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  macos:
-    runs-on: macos-15
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
+      # The renders below need a GPU; on Linux Mesa plays one in software.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
       - name: Format
         run: cargo fmt --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- --deny warnings
       - name: Test
         run: cargo test --locked
-      - name: Package
-        run: packaging/macos.sh
-      - uses: actions/upload-artifact@v4
+      # The same made-up board on every system, to compare by eye.
+      - name: Render
+        run: |
+          cargo run --locked -- --demo --screenshot board-dark.png --size 1280x1360
+          cargo run --locked -- --demo --screenshot board-light.png --size 1280x1360 --light
+      - uses: actions/upload-artifact@v7
         with:
-          name: vibecoder-macos
-          path: target/release/bundle/*.zip
+          name: board-${{ runner.os }}
+          path: board-*.png
           if-no-files-found: error
           retention-days: 14
