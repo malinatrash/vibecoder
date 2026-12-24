@@ -1,0 +1,42 @@
+[package]
+name = "vibecoder"
+description = "A desktop dashboard for everything your AI coding agents have done on this machine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/malinatrash/vibecoder"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["clock"] }
+dirs = "6"
+gpui-pre = { version = "0.3.12", features = ["test-support"], optional = true }
+gpui-pre-platform = { version = "0.3.12", features = ["test-support"], optional = true }
+gpui-kit = "0.10"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+walkdir = "2"
+
+[features]
+# Renders the board into a PNG without showing a window; used for the README.
+screenshot = ["dep:gpui-pre", "dep:gpui-pre-platform"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+
+# GPUI and the parsers stay fast in dev builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true
