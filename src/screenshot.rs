@@ -1,47 +1,40 @@
-//! `--screenshot out.png [--light] [--customize] [--size 1280x860]`
+//! `--screenshot out.png [--light] [--customize] [--size 1280x860] [--pointer 640x200]`: the board without a window.
 
+use std::thread::sleep;
 use std::time::Duration;
 
-use gpui_kit::component::TitleBar;
-use gpui_kit::*;
+use anyhow::{Context as _, Error, Result};
+use rust_glass::App as _;
+use rust_glass::headless::Headless;
+use rust_glass::input::Event;
+use rust_glass::vec2;
 
 use crate::app::{Dashboard, Space};
-use crate::theme;
+use crate::image;
 
-pub fn run(space: Space) {
+const SCALE: f32 = 2.;
+
+pub fn take(space: Space) -> Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
-    let value = |flag: &str| arguments.iter().position(|argument| argument == flag).and_then(|index| arguments.get(index + 1)).cloned();
-    let path = value("--screenshot").expect("--screenshot needs a path");
-    let (width, height) = value("--size")
-        .and_then(|size| size.split_once('x').and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?))))
-        .unwrap_or((1280., 860.));
-    let light = arguments.iter().any(|argument| argument == "--light");
-    let customize = arguments.iter().any(|argument| argument == "--customize");
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
-        gpui_kit::init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(-10_000.), px(-10_000.)), size(px(width), px(height))))),
-            show: false,
-            focus: false,
-            ..TitleBar::window_options()
-        };
-        let (window, dashboard) =
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Dashboard::new(space, window, cx))).expect("window failed to open");
-        theme::apply(!light, cx);
-        dashboard.update(cx, |dashboard, cx| dashboard.set_editing(customize, cx));
-        cx.spawn(async move |cx| {
-            // Loading takes a moment, and so does the grid settling into place.
-            for _ in 0..12 {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                window.update(cx, |_, window, cx| window.draw(cx).clear(cx)).ok();
-            }
-            let image = window.update(cx, |_, window, _| window.render_to_image());
-            match image {
-                Ok(Ok(image)) => image.save(&path).expect("cannot write the image"),
-                Ok(Err(error)) | Err(error) => eprintln!("{error:#}"),
-            }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+    let has = |flag: &str| arguments.iter().any(|argument| argument == flag);
+    let value = |flag: &str| arguments.iter().position(|argument| argument == flag).and_then(|index| arguments.get(index + 1));
+    let pair = |flag: &str| value(flag).and_then(|pair| pair.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+    let path = value("--screenshot").context("--screenshot needs a path")?;
+    let (width, height): (f32, f32) = pair("--size").unwrap_or((1280., 860.));
+    let (width, height) = ((width * SCALE) as u32, (height * SCALE) as u32);
+
+    let mut window = Headless::new(width, height, SCALE).map_err(Error::msg)?;
+    let mut dashboard = Dashboard::new(space);
+    dashboard.setup(&mut window.ctx);
+    dashboard.set_dark(!has("--light"), &mut window.ctx);
+    dashboard.set_editing(has("--customize"));
+    while !dashboard.ready() {
+        sleep(Duration::from_millis(20));
+        window.step(&mut dashboard, 0.02, &[]);
+    }
+    if let Some((x, y)) = pair("--pointer") {
+        window.step(&mut dashboard, 0.02, &[Event::PointerMoved(vec2(x, y))]);
+    }
+    window.settle(&mut dashboard, 3.);
+    image::save(path, width, height, &window.pixels())
 }

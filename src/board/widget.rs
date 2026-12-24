@@ -1,7 +1,6 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::grid_layout::GridArea;
+use lucide_icons::Icon;
 
-use super::COLUMNS;
+use super::{Area, COLUMNS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widget {
@@ -106,32 +105,33 @@ impl Widget {
         }
     }
 
-    pub fn icon(self) -> IconName {
+    pub fn icon(self) -> Icon {
         match self {
-            Self::Calendar => IconName::CalendarDays,
-            Self::Activity => IconName::ChartArea,
-            Self::Agents => IconName::Bot,
-            Self::Languages => IconName::Languages,
-            Self::Projects => IconName::Folder,
-            Self::Models => IconName::Brain,
-            Self::Hours => IconName::Clock,
-            Self::Achievements => IconName::Trophy,
-            Self::Recent => IconName::MessageSquare,
-            Self::Perspective => IconName::Printer,
-            Self::Manners => IconName::Heart,
-            Self::Stat(Stat::Lines) => IconName::CodeXml,
-            Self::Stat(Stat::Prompts) => IconName::Terminal,
-            Self::Stat(Stat::Tokens) => IconName::Coins,
-            Self::Stat(Stat::Shipped) => IconName::Rocket,
-            Self::Stat(Stat::Sessions) => IconName::MessageSquare,
-            Self::Stat(Stat::AgentHours) => IconName::Timer,
-            Self::Stat(Stat::Parallel) => IconName::Layers,
-            Self::Stat(Stat::Streak) => IconName::Flame,
+            Self::Calendar => Icon::CalendarDays,
+            Self::Activity => Icon::ChartArea,
+            Self::Agents => Icon::Bot,
+            Self::Languages => Icon::Languages,
+            Self::Projects => Icon::Folder,
+            Self::Models => Icon::Brain,
+            Self::Hours => Icon::Clock,
+            Self::Achievements => Icon::Trophy,
+            Self::Recent => Icon::MessageSquare,
+            Self::Perspective => Icon::Printer,
+            Self::Manners => Icon::Heart,
+            Self::Stat(Stat::Lines) => Icon::CodeXml,
+            Self::Stat(Stat::Prompts) => Icon::Terminal,
+            Self::Stat(Stat::Tokens) => Icon::Coins,
+            Self::Stat(Stat::Shipped) => Icon::Rocket,
+            Self::Stat(Stat::Sessions) => Icon::MessageSquare,
+            Self::Stat(Stat::AgentHours) => Icon::Timer,
+            Self::Stat(Stat::Parallel) => Icon::Layers,
+            Self::Stat(Stat::Streak) => Icon::Flame,
         }
     }
 
-    pub fn area(self, col: usize, row: usize) -> GridArea {
-        let ((width, height), (min_width, min_height)) = match self {
+    /// The size a widget starts with and the smallest one that still fits its content.
+    fn spans(self) -> ((usize, usize), (usize, usize)) {
+        match self {
             Self::Calendar => ((COLUMNS, 9), (8, 8)),
             Self::Activity => ((8, 10), (4, 6)),
             Self::Agents | Self::Languages | Self::Projects | Self::Models => ((4, 10), (3, 5)),
@@ -140,7 +140,15 @@ impl Widget {
             Self::Recent => ((4, 14), (3, 5)),
             Self::Perspective | Self::Manners => ((3, 8), (3, 8)),
             Self::Stat(_) => ((3, 4), (2, 4)),
-        };
-        GridArea::new(self.id()).col(col).row(row).col_span(width).row_span(height).min_span(min_width, min_height)
+        }
+    }
+
+    pub fn area(self, col: usize, row: usize) -> Area {
+        let (col_span, row_span) = self.spans().0;
+        Area { id: self.id().into(), col, row, col_span, row_span }
+    }
+
+    pub fn smallest(self) -> (usize, usize) {
+        self.spans().1
     }
 }

@@ -1,69 +1,79 @@
-use std::rc::Rc;
+//! Everything slow happens on other threads; the window only collects the results.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
-use gpui_kit::*;
+use rust_glass::Waker;
 
-use super::{Dashboard, Space};
+use super::Space;
 use crate::agents;
 use crate::archive::Archive;
 use crate::stats::{Filter, Snapshot};
 
 const SYNC_EVERY: Duration = Duration::from_secs(60);
 
-impl Dashboard {
-    /// Recomputes the widgets for the current filter; the old ones stay up meanwhile.
-    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let (generation, filter, space) = (self.generation, self.filter, self.space.clone());
-        let load = cx.background_spawn(async move { load(&space, filter) });
-        self._loading = Some(cx.spawn(async move |this, cx| {
-            let loaded = load.await;
-            this.update(cx, |this, cx| this.show(generation, loaded, cx)).ok();
-        }));
-        cx.notify();
+pub enum Loaded {
+    /// The widgets' numbers and which request they answer.
+    Snapshot(usize, Result<Box<Snapshot>>),
+    /// New logs were read, with the problems on the way.
+    Synced(Vec<String>),
+}
+
+pub struct Loader {
+    space: Space,
+    sender: Sender<Loaded>,
+    results: Receiver<Loaded>,
+    waker: Option<Waker>,
+    generation: usize,
+}
+
+impl Loader {
+    pub fn new(space: Space) -> Self {
+        let (sender, results) = channel();
+        Self { space, sender, results, waker: None, generation: 0 }
     }
 
-    fn show(&mut self, generation: usize, loaded: Result<Snapshot>, cx: &mut Context<Self>) {
-        if generation != self.generation {
-            return;
-        }
-        match loaded {
-            // An empty archive during the first sync is not an empty life.
-            Ok(snapshot) if snapshot.days.is_empty() && self.syncing => {}
-            Ok(snapshot) => self.snapshot = Some(Rc::new(snapshot)),
-            Err(error) => self.problems = vec![format!("{error:#}")],
-        }
-        cx.notify();
+    pub fn wake_with(&mut self, waker: Option<Waker>) {
+        self.waker = waker;
+    }
+
+    /// Asks for the numbers behind `filter`. Answers to older requests are dropped.
+    pub fn request(&mut self, filter: Filter) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.spawn(move |space, answer| {
+            let loaded = open(space).and_then(|archive| Snapshot::load(archive.connection(), filter));
+            answer(Loaded::Snapshot(generation, loaded.map(Box::new)));
+        });
     }
 
     /// Reads new logs right away and then every minute.
-    pub(super) fn keep_syncing(&mut self, cx: &mut Context<Self>) {
-        if self.space.demo {
-            return;
-        }
-        let space = self.space.clone();
-        self.syncing = true;
-        self._syncing = cx.spawn(async move |this, cx| {
-            loop {
-                let space = space.clone();
-                let synced = cx.background_spawn(async move { sync(&space) }).await;
-                let shown = this.update(cx, |this, cx| {
-                    this.syncing = false;
-                    this.problems = synced.unwrap_or_else(|error| vec![format!("{error:#}")]);
-                    this.reload(cx);
-                });
-                if shown.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(SYNC_EVERY).await;
+    pub fn keep_syncing(&self) {
+        self.spawn(|space, answer| {
+            while answer(Loaded::Synced(sync(space).unwrap_or_else(|error| vec![format!("{error:#}")]))) {
+                thread::sleep(SYNC_EVERY);
             }
         });
     }
-}
 
-fn load(space: &Space, filter: Filter) -> Result<Snapshot> {
-    Snapshot::load(open(space)?.connection(), filter)
+    pub fn take(&self) -> Option<Loaded> {
+        self.results.try_iter().find(|loaded| !matches!(loaded, Loaded::Snapshot(generation, _) if *generation != self.generation))
+    }
+
+    fn spawn(&self, work: impl FnOnce(&Space, &dyn Fn(Loaded) -> bool) + Send + 'static) {
+        let (space, sender, waker) = (self.space.clone(), self.sender.clone(), self.waker.clone());
+        thread::spawn(move || {
+            work(&space, &|loaded| {
+                let sent = sender.send(loaded).is_ok();
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+                sent
+            });
+        });
+    }
 }
 
 fn sync(space: &Space) -> Result<Vec<String>> {

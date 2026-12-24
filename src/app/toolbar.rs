@@ -1,137 +1,142 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Side, Sizable, TitleBar, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rust_glass::prelude::*;
 
-use super::Dashboard;
+use super::{Dashboard, MARGIN, TOOLBAR};
 use crate::archive::Agent;
 use crate::board::Widget;
-use crate::stats::Period;
-use crate::{theme, widgets};
+use crate::format;
+use crate::stats::{Filter, Period};
+use crate::theme;
+use crate::widgets::segments_width;
 
-const PERIODS: [Period; 5] = [Period::Week, Period::Month, Period::Quarter, Period::Year, Period::All];
+const PERIODS: [(Period, &str); 5] =
+    [(Period::Week, "7d"), (Period::Month, "30d"), (Period::Quarter, "90d"), (Period::Year, "Year"), (Period::All, "All")];
 
 impl Dashboard {
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .pr_3()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).pr_2().child("Vibecoder"))
-                .child(self.render_periods(cx))
-                .child(self.render_agents(cx))
-                .child(div().flex_1())
-                .when(!self.problems.is_empty(), |this| this.child(self.render_problems()))
-                .when(self.syncing, |this| this.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Syncing")))
-                .when(self.editing, |this| this.child(self.render_widget_menu(cx)))
-                .child(self.render_edit(cx))
-                .child(self.render_theme(cx)),
-        )
-    }
-
-    fn render_periods(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dashboard = cx.entity().downgrade();
-        let current = self.filter.period;
-        let periods = PERIODS.map(|period| {
-            let label = widgets::period(period);
-            Toggle::new(label.clone()).px_2().label(label).checked(period == current)
+    /// Glass controls that float over the board. There is no bar behind them.
+    pub(super) fn show_toolbar(&mut self, ctx: &mut Context) {
+        let row = rect(MARGIN, 0., ctx.screen.width() - 2. * MARGIN, TOOLBAR);
+        let id = Id::new("toolbar");
+        let layer = ctx.layer(id, Order::Bar);
+        // Registered first, so it only feels the pointer where no control does.
+        let empty = ctx.interact(
+            id.with("empty"),
+            Rect { min: ctx.screen.min, max: vec2(ctx.screen.max.x, 34.) },
+            Rect::EVERYTHING,
+            layer,
+            Sense::Hover,
+        );
+        self.frame.set_draggable(empty.hovered);
+        let lights = ctx.animate(id.with("lights"), self.frame.lights(), Tuning::SMOOTH);
+        let mut ui = Ui::new(ctx, layer, id, row);
+        ui.row_in_rect("left", Rect { min: row.min + vec2(lights, 0.), max: row.max }, |ui| {
+            self.show_period(ui);
+            self.show_agents(ui);
         });
-        h_flex()
-            .gap_2()
-            .child(ToggleGroup::new("period").single().segmented().outline().small().children(periods).on_click(move |checked, _, cx| {
-                let Some(index) = checked.iter().position(|checked| *checked) else { return };
-                dashboard.update(cx, |dashboard, cx| dashboard.set_period(PERIODS[index], cx)).ok();
-            }))
-            .when(matches!(current, Period::Day(_)), |this| {
-                this.child(
-                    Button::new("day")
-                        .primary()
-                        .small()
-                        .icon(IconName::X)
-                        .label(widgets::period(current))
-                        .tooltip("Back to all time")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_period(Period::All, cx))),
-                )
-            })
-    }
-
-    fn render_agents(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dashboard = cx.entity().downgrade();
-        let current = self.filter.agent;
-        Button::new("agent").outline().small().dropdown_caret(true).label(current.map_or("All agents", Agent::label)).dropdown_menu(
-            move |menu, _, _| {
-                let choices = std::iter::once(None).chain(Agent::ALL.map(Some));
-                choices.fold(menu, |menu, agent| {
-                    let dashboard = dashboard.clone();
-                    let item = PopupMenuItem::new(agent.map_or("All agents", Agent::label)).checked(agent == current);
-                    menu.item(item.on_click(move |_, _, cx| {
-                        dashboard
-                            .update(cx, |dashboard, cx| {
-                                dashboard.filter.agent = agent;
-                                dashboard.reload(cx);
-                            })
-                            .ok();
-                    }))
-                })
-            },
-        )
-    }
-
-    fn render_problems(&self) -> impl IntoElement {
-        Button::new("problems")
-            .ghost()
-            .small()
-            .icon(IconName::CircleAlert)
-            .label("Some logs were skipped")
-            .tooltip(self.problems.join("\n"))
-    }
-
-    fn render_widget_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dashboard = cx.entity().downgrade();
-        let present: Vec<Widget> = Widget::ALL.into_iter().filter(|widget| self.board.has(*widget)).collect();
-        Button::new("widgets").outline().small().icon(IconName::Plus).label("Widgets").dropdown_menu(move |menu, _, _| {
-            let reset = dashboard.clone();
-            let menu = Widget::ALL.into_iter().fold(menu.scrollable(true).max_h(px(480.)).check_side(Side::Right), |menu, widget| {
-                let dashboard = dashboard.clone();
-                let item = PopupMenuItem::new(widget.title()).icon(widget.icon()).checked(present.contains(&widget));
-                menu.item(item.on_click(move |_, _, cx| {
-                    dashboard.update(cx, |dashboard, cx| dashboard.change_board(|board| board.toggle(widget), cx)).ok();
-                }))
-            });
-            menu.separator().item(PopupMenuItem::new("Reset the board").icon(IconName::RotateCcw).on_click(move |_, _, cx| {
-                reset.update(cx, |dashboard, cx| dashboard.change_board(|board| board.reset(), cx)).ok();
-            }))
-        })
-    }
-
-    fn render_edit(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let editing = self.editing;
-        Button::new("edit")
-            .small()
-            .map(|button| {
-                if editing {
-                    button.primary().icon(IconName::Check).label("Done")
-                } else {
-                    button.outline().icon(IconName::LayoutDashboard).label("Customize")
+        ui.in_rect("right", Rect::from_center_size(row.center(), vec2(row.width(), 36.)), |ui| {
+            ui.horizontal_right(|ui| {
+                self.show_state(ui);
+                if self.editing {
+                    self.show_widgets(ui);
                 }
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.set_editing(!editing, cx)))
+                self.show_buttons(ui);
+            });
+        });
     }
 
-    fn render_theme(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.theme().is_dark();
-        Button::new("theme")
-            .ghost()
-            .small()
-            .icon(if dark { IconName::Sun } else { IconName::Moon })
-            .tooltip(if dark { "Light theme" } else { "Dark theme" })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.board.dark = Some(!dark);
-                this.board.save();
-                theme::apply(!dark, cx);
-            }))
+    /// A picked day takes the place of the periods until it is dismissed.
+    fn show_period(&mut self, ui: &mut Ui) {
+        if let Period::Day(day) = self.filter.period {
+            let button = ui.add(Button::new(&format::day(day)).icon(Icon::Close).prominent().id(Id::new("day")));
+            if button.on_hover_text(ui, "Back to the whole period").clicked() {
+                self.leave_day();
+            }
+            return;
+        }
+        let labels = PERIODS.map(|(_, label)| label);
+        let current = PERIODS.iter().position(|(period, _)| *period == self.filter.period).unwrap_or_default();
+        let mut selected = current;
+        glass_segments(ui, &mut selected, &labels);
+        if selected != current {
+            self.set_period(PERIODS[selected].0);
+        }
     }
+
+    fn show_agents(&mut self, ui: &mut Ui) {
+        let current = self.filter.agent;
+        let mut picked = None;
+        let menu = MenuButton::new(current.map_or("All agents", Agent::label)).chevron().menu_width(210.).show(ui, |ui| {
+            for agent in std::iter::once(None).chain(Agent::ALL.map(Some)) {
+                if ui.add(MenuItem::new(agent.map_or("All agents", Agent::label)).checked(agent == current)).clicked() {
+                    picked = Some(agent);
+                }
+            }
+        });
+        if let Some(agent) = picked {
+            ui.ctx.set_popup(menu.id, false);
+            self.set_filter(Filter { agent, ..self.filter });
+        }
+    }
+
+    fn show_state(&self, ui: &mut Ui) {
+        if !self.problems.is_empty() {
+            ui.icon_button(Icon::Warning).on_hover_text(ui, &format!("Some logs were skipped\n{}", self.problems.join("\n")));
+        }
+        if self.syncing {
+            ui.add(Spinner::new());
+        }
+    }
+
+    fn show_widgets(&mut self, ui: &mut Ui) {
+        let mut picked = None;
+        let mut reset = false;
+        let menu = MenuButton::new("Widgets").icon(Icon::Plus).menu_width(230.).show(ui, |ui| {
+            let height = (ui.ctx.screen.height() - 120.).min(500.);
+            ScrollArea::new().height(height).fade(16., 16.).show(ui, |ui| {
+                reset = ui.add(MenuItem::new("Reset the board").icon(Icon::Grid)).clicked();
+                ui.separator();
+                for widget in Widget::ALL {
+                    if ui.add(MenuItem::new(widget.title()).checked(self.board.has(widget))).clicked() {
+                        picked = Some(widget);
+                    }
+                }
+            });
+        });
+        if let Some(widget) = picked {
+            self.board.toggle(widget);
+        }
+        if reset {
+            self.board.reset();
+            ui.ctx.set_popup(menu.id, false);
+        }
+        if picked.is_some() || reset {
+            self.board.save();
+        }
+    }
+
+    fn show_buttons(&mut self, ui: &mut Ui) {
+        let customize =
+            if self.editing { Button::new("Done").icon(Icon::Check).prominent() } else { Button::new("Customize").icon(Icon::Grid) };
+        if ui.add(customize.id(Id::new("customize"))).clicked() {
+            self.set_editing(!self.editing);
+        }
+        let dark = ui.ctx.theme.dark;
+        let (icon, name) = if dark { (Icon::Sun, "Light theme") } else { (Icon::Moon, "Dark theme") };
+        if ui.add(Button::icon_only(icon).id(Id::new("theme"))).on_hover_text(ui, name).clicked() {
+            self.set_dark(!dark, ui.ctx);
+            self.board.save();
+        }
+    }
+}
+
+/// A segmented control in a glass capsule, for places without glass of their own.
+fn glass_segments(ui: &mut Ui, selected: &mut usize, labels: &[&str]) {
+    let width = segments_width(ui, labels, 1.);
+    let capsule = ui.allocate(vec2(width + 4., 38.));
+    let id = ui.make_id("segments");
+    let material = ui.ctx.theme.regular;
+    let surface = ui.glass(id, capsule, Corner::Capsule, material, true);
+    ui.in_rect("track", capsule.shrink(2.), |ui| {
+        ui.surface = surface;
+        ui.add(Segmented::new(selected, labels).fit().track_color(Color::TRANSPARENT).thumb_color(theme::thumb(surface)));
+    });
 }

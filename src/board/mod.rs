@@ -1,19 +1,20 @@
 //! The board: which widgets are on it, where they sit and how that is saved.
 
+mod layout;
 mod widget;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::grid_layout::GridArea;
 use serde::{Deserialize, Serialize};
 
+pub use layout::{Area, settle};
 pub use widget::{Stat, Widget};
 
 pub const COLUMNS: usize = 12;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Board {
-    pub areas: Vec<GridArea>,
+    pub areas: Vec<Area>,
     /// `None` follows the system.
     pub dark: Option<bool>,
     #[serde(skip)]
@@ -27,6 +28,7 @@ impl Board {
         let mut board = saved.unwrap_or_else(|| Self { areas: standard(), dark: None, path: PathBuf::new() });
         // A widget this version does not know would leave a hole.
         board.areas.retain(|area| Widget::from_id(&area.id).is_some());
+        settle(&mut board.areas, None);
         board.path = path;
         board
     }
@@ -47,9 +49,10 @@ impl Board {
         if self.has(widget) {
             self.areas.retain(|area| area.id != widget.id());
         } else {
-            let bottom = self.areas.iter().map(|area| area.row + area.row_span).max().unwrap_or_default();
+            let bottom = self.areas.iter().map(Area::bottom).max().unwrap_or_default();
             self.areas.push(widget.area(0, bottom));
         }
+        settle(&mut self.areas, None);
     }
 
     pub fn reset(&mut self) {
@@ -57,7 +60,7 @@ impl Board {
     }
 }
 
-fn standard() -> Vec<GridArea> {
+fn standard() -> Vec<Area> {
     vec![
         Widget::Calendar.area(0, 0),
         Widget::Stat(Stat::Lines).area(0, 9),

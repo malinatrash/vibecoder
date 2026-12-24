@@ -1,7 +1,7 @@
 [package]
 name = "vibecoder"
 description = "A desktop dashboard for everything your AI coding agents have done on this machine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -13,17 +13,23 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock"] }
 dirs = "6"
-gpui-pre = { version = "0.3.12", features = ["test-support"], optional = true }
-gpui-pre-platform = { version = "0.3.12", features = ["test-support"], optional = true }
-gpui-kit = "0.10"
+lucide-icons = "1.96"
+png = "0.18"
 rusqlite = { version = "0.37", features = ["bundled"] }
+rust-glass = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 walkdir = "2"
 
-[features]
-# Renders the board into a PNG without showing a window; used for the README.
-screenshot = ["dep:gpui-pre", "dep:gpui-pre-platform"]
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSToolbar", "NSView", "NSWindow"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
@@ -31,7 +37,7 @@ tempfile = "3"
 [profile.dev]
 opt-level = 1
 
-# GPUI and the parsers stay fast in dev builds.
+# Text shaping and the parsers stay fast in dev builds.
 [profile.dev.package."*"]
 opt-level = 3
 
@@ -40,3 +46,22 @@ codegen-units = 1
 lto = "thin"
 opt-level = 3
 strip = true
+
+# Installers for Windows and Linux, see packaging/. macOS has its own script.
+[package.metadata.packager]
+product-name = "Vibecoder"
+identifier = "com.malinatrash.vibecoder"
+publisher = "malinatrash"
+category = "DeveloperTool"
+copyright = "MIT License"
+license-file = "LICENSE"
+icons = ["assets/icon.ico", "assets/icon.png"]
+binaries = [{ path = "vibecoder", main = true }]
+
+[package.metadata.packager.nsis]
+install-mode = "currentUser"
+installer-icon = "assets/icon.ico"
+
+[package.metadata.packager.deb]
+depends = ["libvulkan1", "libwayland-client0", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon0", "libxkbcommon-x11-0"]
+section = "devel"

@@ -1,29 +1,31 @@
-//! The window: one board of widgets under one toolbar.
+//! The window: a board of glass cards that scrolls under a glass toolbar.
 
+mod board;
+mod frame;
 mod load;
+#[cfg(test)]
+mod tests;
 mod toolbar;
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::grid_layout::{GridArea, GridItem, GridLayoutEvent, GridLayoutState, grid_layout};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rust_glass::input::Key;
+use rust_glass::prelude::*;
+use rust_glass::winit;
 
-use crate::board::{Board, COLUMNS, Widget};
+use crate::board::Board;
 use crate::stats::{Filter, Period, Snapshot};
 use crate::theme;
-use crate::widgets::{self, Metric};
+use crate::wallpaper::Wallpaper;
+use crate::widgets::{Action, Metric};
 
-const ROW: f32 = 20.;
-const GAP: f32 = 12.;
-const HEADER: f32 = 24.;
-const PADDING: f32 = 14.;
+use board::Held;
+use frame::Frame;
+use load::{Loaded, Loader};
+
+const MARGIN: f32 = 16.;
+const TOOLBAR: f32 = 52.;
 
 /// Where the data lives, and whether it is the made-up one.
 #[derive(Clone)]
@@ -35,178 +37,135 @@ pub struct Space {
 pub struct Dashboard {
     space: Space,
     board: Board,
-    grid: Entity<GridLayoutState>,
+    held: Option<Held>,
     editing: bool,
     filter: Filter,
+    /// The period to come back to after looking at a single day.
+    before_day: Period,
     metric: Metric,
     snapshot: Option<Rc<Snapshot>>,
     problems: Vec<String>,
     syncing: bool,
-    generation: usize,
-    _loading: Option<Task<()>>,
-    _syncing: Task<()>,
-    _changes: Subscription,
+    loader: Loader,
+    wallpaper: Wallpaper,
+    frame: Frame,
+    system_dark: bool,
 }
 
 impl Dashboard {
-    pub fn new(space: Space, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let board = Board::load(&space.folder);
-        let dark = board.dark.unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
-        theme::apply(dark, cx);
-        let areas = board.areas.clone();
-        let grid = cx.new(|cx| GridLayoutState::new(cx).cols(COLUMNS).draggable(false).resizable(false).default_areas(areas));
-        let changes = cx.subscribe(&grid, |this, _, event: &GridLayoutEvent, cx| {
-            if let GridLayoutEvent::Change(areas) = event {
-                this.board.areas = areas.clone();
-                this.board.save();
-                cx.notify();
-            }
-        });
-        let mut dashboard = Self {
+    pub fn new(space: Space) -> Self {
+        Self {
+            board: Board::load(&space.folder),
+            loader: Loader::new(space.clone()),
             space,
-            board,
-            grid,
+            held: None,
             editing: false,
             filter: Filter::default(),
+            before_day: Period::default(),
             metric: Metric::default(),
             snapshot: None,
             problems: Vec::new(),
             syncing: false,
-            generation: 0,
-            _loading: None,
-            _syncing: Task::ready(()),
-            _changes: changes,
-        };
-        dashboard.reload(cx);
-        dashboard.keep_syncing(cx);
-        dashboard
+            wallpaper: Wallpaper::default(),
+            frame: Frame::default(),
+            system_dark: true,
+        }
     }
 
-    pub fn metric(&self) -> Metric {
-        self.metric
+    pub fn ready(&self) -> bool {
+        self.snapshot.is_some()
     }
 
-    pub fn period(&self) -> Period {
-        self.filter.period
+    pub fn set_dark(&mut self, dark: bool, ctx: &mut Context) {
+        self.board.dark = Some(dark);
+        theme::apply(dark, ctx);
     }
 
-    pub fn set_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
-        self.metric = metric;
-        cx.notify();
-    }
-
-    pub fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
-        self.filter.period = period;
-        self.reload(cx);
-    }
-
-    pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
+    pub fn set_editing(&mut self, editing: bool) {
         self.editing = editing;
-        self.grid.update(cx, |grid, cx| {
-            grid.set_draggable(editing, cx);
-            grid.set_resizable(editing, cx);
-            grid.set_selected_item(None, cx);
+        self.held = None;
+    }
+
+    fn set_filter(&mut self, filter: Filter) {
+        if !matches!(self.filter.period, Period::Day(_)) {
+            self.before_day = self.filter.period;
+        }
+        self.filter = filter;
+        self.loader.request(filter);
+    }
+
+    fn set_period(&mut self, period: Period) {
+        self.set_filter(Filter { period, ..self.filter });
+    }
+
+    fn leave_day(&mut self) {
+        self.set_period(self.before_day);
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Metric(metric) => self.metric = metric,
+            Action::Day(day) if self.filter.period == Period::Day(day) => self.leave_day(),
+            Action::Day(day) => self.set_period(Period::Day(day)),
+        }
+    }
+
+    fn collect(&mut self) {
+        while let Some(loaded) = self.loader.take() {
+            match loaded {
+                Loaded::Synced(problems) => {
+                    self.syncing = false;
+                    self.problems = problems;
+                    self.loader.request(self.filter);
+                }
+                // An empty archive during the first sync is not an empty life.
+                Loaded::Snapshot(_, Ok(snapshot)) if snapshot.days.is_empty() && self.syncing => {}
+                Loaded::Snapshot(_, Ok(snapshot)) => self.snapshot = Some(Rc::new(*snapshot)),
+                Loaded::Snapshot(_, Err(error)) => self.problems = vec![format!("{error:#}")],
+            }
+        }
+    }
+
+    fn show_waiting(&self, ctx: &mut Context) {
+        region(ctx, "waiting", Rect::from_center_size(ctx.screen.center(), vec2(320., 80.)), |ui| {
+            ui.align = Align::Center;
+            ui.add(Spinner::new());
+            ui.secondary("Reading what your agents have been up to");
         });
-        cx.notify();
-    }
-
-    fn change_board(&mut self, change: impl FnOnce(&mut Board), cx: &mut Context<Self>) {
-        change(&mut self.board);
-        let areas = self.board.areas.clone();
-        self.grid.update(cx, |grid, cx| grid.set_areas(areas, cx));
-        // The grid closes gaps on its own, so its version is the one to keep.
-        self.board.areas = self.grid.read(cx).areas().to_vec();
-        self.board.save();
-        cx.notify();
-    }
-
-    fn render_board(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
-        let items: Vec<GridItem> = self
-            .board
-            .areas
-            .iter()
-            .filter_map(|area| Some((area, Widget::from_id(&area.id)?)))
-            .map(|(area, widget)| {
-                GridItem::new(widget.id())
-                    .accessibility_label(widget.title())
-                    .rounded(cx.theme().radius_lg)
-                    .child(self.render_card(widget, area, snapshot, cx))
-            })
-            .collect();
-        grid_layout("board", &self.grid, cx).accessibility_label("Widgets").row_height(rems(ROW / 16.)).gap(px(GAP)).items(items)
-    }
-
-    fn render_card(&self, widget: Widget, area: &GridArea, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = area.row_span as f32 * (ROW + GAP) - GAP - 2. * PADDING - HEADER - 8. - 2.;
-        let body = widgets::render(widget, snapshot, px(height), self, cx);
-        let title = widgets::title(widget, snapshot, self);
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .p(px(PADDING))
-            .gap_2()
-            .overflow_hidden()
-            .bg(theme.group_box)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius_lg)
-            .when(self.editing, |this| this.cursor_grab())
-            .child(
-                h_flex()
-                    .h(px(HEADER))
-                    .flex_shrink_0()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(widget.icon()).small().text_color(theme.chart_1))
-                            .child(div().truncate().child(title)),
-                    )
-                    .when(widget == Widget::Calendar && !self.editing, |this| this.child(widgets::metric_switch(self.metric, cx)))
-                    .when(self.editing, |this| {
-                        this.child(
-                            Button::new(SharedString::from(format!("remove-{}", widget.id())))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .tooltip("Remove from the board")
-                                .on_click(cx.listener(move |this, _, _, cx| this.change_board(|board| board.toggle(widget), cx))),
-                        )
-                    }),
-            )
-            .child(div().flex_1().min_h_0().w_full().child(body))
-    }
-
-    fn render_waiting(&self, cx: &App) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .text_color(cx.theme().muted_foreground)
-            .child(Spinner::new().large().color(cx.theme().chart_1))
-            .child("Reading what your agents have been up to")
     }
 }
 
-impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = self.snapshot.clone();
-        v_flex().size_full().bg(cx.theme().background).text_color(cx.theme().foreground).child(self.render_toolbar(cx)).child(
-            match snapshot {
-                Some(snapshot) => div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div().size_full().overflow_y_scrollbar().child(div().px_4().pb_4().pt_3().child(self.render_board(&snapshot, cx))),
-                    )
-                    .into_any_element(),
-                None => div().flex_1().min_h_0().child(self.render_waiting(cx)).into_any_element(),
-            },
-        )
+impl App for Dashboard {
+    fn window_created(&mut self, window: &winit::window::Window) {
+        self.frame = Frame::new(window);
+        self.system_dark = window.theme() != Some(winit::window::Theme::Light);
+    }
+
+    fn setup(&mut self, ctx: &mut Context) {
+        theme::install(ctx);
+        theme::apply(self.board.dark.unwrap_or(self.system_dark), ctx);
+        self.loader.wake_with(ctx.waker());
+        self.loader.request(self.filter);
+        if !self.space.demo {
+            self.syncing = true;
+            self.loader.keep_syncing();
+        }
+    }
+
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        self.collect();
+        self.wallpaper.show(ctx);
+        match self.snapshot.clone() {
+            Some(snapshot) => self.show_board(ctx, &snapshot),
+            None => self.show_waiting(ctx),
+        }
+        self.show_toolbar(ctx);
+        if ctx.input.take_key(Key::Escape) {
+            match self.filter.period {
+                _ if self.editing => self.set_editing(false),
+                Period::Day(_) => self.leave_day(),
+                _ => {}
+            }
+        }
     }
 }

@@ -1,18 +1,20 @@
 use chrono::{Datelike, Days, Local, NaiveDate};
-use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rust_glass::accessibility::{Action as Request, Role};
+use rust_glass::context::Cursor;
+use rust_glass::prelude::*;
 
-use super::quiet;
-use crate::app::Dashboard;
+use super::{Action, hint, quiet, segments_width};
 use crate::format;
 use crate::stats::{Period, Snapshot, Totals};
 use crate::theme;
 
-const WEEKS: u64 = 53;
-const GUTTER: Pixels = px(30.);
+const GAP: f32 = 3.;
+const GUTTER: f32 = 32.;
+const MONTHS: f32 = 18.;
+const LEGEND: f32 = 26.;
+const SWITCH: f32 = 0.82;
+/// A year, and up to a second one when the window is wide enough.
+const WEEKS: (usize, usize) = (53, 106);
 
 /// What a cell's shade and the chart over time stand for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,112 +48,143 @@ impl Metric {
     }
 }
 
-pub fn metric_switch(metric: Metric, cx: &mut Context<Dashboard>) -> impl IntoElement {
-    let dashboard = cx.entity().downgrade();
-    ToggleGroup::new("metric")
-        .single()
-        .segmented()
-        .outline()
-        .xsmall()
-        .children(Metric::ALL.map(|item| Toggle::new(item.label()).px_2().label(item.label()).checked(item == metric)))
-        .on_click(move |checked, _, cx| {
-            // A click on the active item clears the group, which means no change here.
-            let Some(index) = checked.iter().position(|checked| *checked) else { return };
-            dashboard.update(cx, |dashboard, cx| dashboard.set_metric(Metric::ALL[index], cx)).ok();
-        })
+/// Sits at the right end of the calendar's header.
+pub fn metric_switch(ui: &mut Ui, header: Rect, metric: Metric) -> Option<Action> {
+    let labels = Metric::ALL.map(Metric::label);
+    let current = Metric::ALL.iter().position(|item| *item == metric).unwrap_or_default();
+    let mut selected = current;
+    let size = vec2(segments_width(ui, &labels, SWITCH), 34. * SWITCH);
+    let area = Rect::from_min_size(vec2(header.max.x - size.x, header.center().y - size.y / 2.), size);
+    let thumb = theme::thumb(ui.surface);
+    ui.in_rect("metric", area, |ui| ui.add(Segmented::new(&mut selected, &labels).scale(SWITCH).fit().thumb_color(thumb)));
+    (selected != current).then(|| Action::Metric(Metric::ALL[selected]))
 }
 
-pub fn render(snapshot: &Snapshot, dashboard: &Dashboard, cx: &mut Context<Dashboard>) -> AnyElement {
-    let metric = dashboard.metric();
-    let today = Local::now().date_naive();
-    let monday = today - Days::new(today.weekday().num_days_from_monday() as u64);
-    let first = monday - Days::new(7 * (WEEKS - 1));
-    let levels = Levels::new(snapshot.days.range(first..).map(|(_, totals)| metric.of(totals)));
-    let selected = match dashboard.period() {
-        Period::Day(day) => Some(day),
-        _ => None,
-    };
-    let weeks = (0..WEEKS).map(|week| {
-        let start = first + Days::new(7 * week);
-        let cells = (0..7).map(|offset| {
-            let day = start + Days::new(offset);
-            let totals = snapshot.days.get(&day).copied().unwrap_or_default();
-            cell(day, totals, levels.of(metric.of(&totals)), day <= today, selected == Some(day), cx)
-        });
-        v_flex().flex_1().min_w_0().max_w(px(22.)).gap(px(3.)).child(month(start, week)).children(cells.collect::<Vec<_>>())
-    });
-    let weeks: Vec<Div> = weeks.collect();
-    v_flex()
-        .size_full()
-        .justify_between()
-        .child(h_flex().w_full().items_end().gap(px(3.)).child(weekdays(cx)).children(weeks))
-        .child(legend(cx))
-        .into_any_element()
+/// The grid of cells: where it starts, how large a cell is and which day comes first.
+struct Cells {
+    origin: Vec2,
+    size: f32,
+    weeks: usize,
+    first: NaiveDate,
 }
 
-fn cell(day: NaiveDate, totals: Totals, level: usize, past: bool, selected: bool, cx: &mut Context<Dashboard>) -> AnyElement {
-    let square = div().w_full().aspect_square().rounded(px(3.));
-    if !past {
-        return square.into_any_element();
+impl Cells {
+    fn new(area: Rect, today: NaiveDate) -> Self {
+        let width = area.width() - GUTTER;
+        let by_width = (width + GAP) / WEEKS.0 as f32 - GAP;
+        let by_height = (area.height() - MONTHS - LEGEND + GAP) / 7. - GAP;
+        let size = by_width.min(by_height).max(4.);
+        let weeks = (((width + GAP) / (size + GAP) + 0.01) as usize).clamp(WEEKS.0, WEEKS.1);
+        let monday = today - Days::new(today.weekday().num_days_from_monday() as u64);
+        let spare = area.height() - MONTHS - LEGEND - 7. * (size + GAP) + GAP;
+        Self {
+            origin: area.min + vec2(GUTTER, MONTHS + (spare / 2.).max(0.)),
+            size,
+            weeks,
+            first: monday - Days::new(7 * (weeks as u64 - 1)),
+        }
     }
-    let ink = cx.theme().foreground;
-    let background = theme::heat(level, cx);
-    square
-        .id(("day", day.num_days_from_ce() as usize))
-        .role(Role::Button)
-        .aria_label(format!("{}: {}", format::day(day), format::count(totals.prompts, "prompt")))
-        .bg(background)
-        .cursor_pointer()
-        .border_1()
-        .border_color(if selected { ink } else { background })
-        .hover(move |style| style.border_color(ink))
-        .tooltip(move |window, cx| Tooltip::element(move |_, cx| summary(day, &totals, cx)).build(window, cx))
-        .on_click(cx.listener(move |dashboard, _, _, cx| {
-            dashboard.set_period(if selected { Period::All } else { Period::Day(day) }, cx);
-        }))
-        .into_any_element()
+
+    fn day(&self, week: usize, weekday: usize) -> NaiveDate {
+        self.first + Days::new((week * 7 + weekday) as u64)
+    }
+
+    fn rect(&self, week: usize, weekday: usize) -> Rect {
+        let pitch = self.size + GAP;
+        Rect::from_min_size(self.origin + vec2(week as f32 * pitch, weekday as f32 * pitch), vec2(self.size, self.size))
+    }
+
+    fn all(&self) -> Rect {
+        self.rect(0, 0).union(self.rect(self.weeks - 1, 6))
+    }
+
+    fn under(&self, point: Vec2) -> Option<(usize, usize)> {
+        let cell = |distance: f32| (distance >= 0.).then_some((distance / (self.size + GAP)) as usize);
+        let week = cell(point.x - self.origin.x).filter(|week| *week < self.weeks)?;
+        Some((week, cell(point.y - self.origin.y).filter(|weekday| *weekday < 7)?))
+    }
 }
 
-fn summary(day: NaiveDate, totals: &Totals, cx: &App) -> Div {
-    let lines = [
+pub fn show(ui: &mut Ui, snapshot: &Snapshot, metric: Metric, period: Period) -> Option<Action> {
+    let area = ui.max_rect;
+    let today = Local::now().date_naive();
+    let cells = Cells::new(area, today);
+    let levels = Levels::new(snapshot.days.range(cells.first..).map(|(_, totals)| metric.of(totals)));
+    let totals = |day: NaiveDate| snapshot.days.get(&day).copied().unwrap_or_default();
+    let (surface, ink) = (ui.surface, ui.surface.text_color());
+    let corner = (cells.size * 0.26).clamp(2., 6.);
+    let mut clicked = None;
+    for (week, weekday) in (0..cells.weeks).flat_map(|week| (0..7).map(move |weekday| (week, weekday))) {
+        let day = cells.day(week, weekday);
+        if day > today {
+            continue;
+        }
+        let (rect, totals) = (cells.rect(week, weekday), totals(day));
+        ui.painter().fill(rect, corner, theme::heat(levels.of(metric.of(&totals)), surface));
+        if period == Period::Day(day) {
+            ui.painter().stroke(rect.expand(0.5), corner, 2., ink);
+        }
+        let id = ui.make_id(day.num_days_from_ce());
+        if let Some(node) = ui.access(id, Role::Button, rect) {
+            node.label(format!("{}: {}", format::day(day), format::count(totals.prompts, "prompt"))).selected(period == Period::Day(day));
+            clicked = clicked.or(ui.ctx.access_requested(id, &Request::Click).then_some(day));
+        }
+    }
+    labels(ui, &cells);
+    legend(ui, area);
+
+    let id = ui.make_id("cells");
+    let response = ui.interact(id, cells.all(), Sense::Click);
+    let under = response.pointer.filter(|_| response.hovered).and_then(|point| cells.under(point));
+    if let Some((week, weekday)) = under.filter(|(week, weekday)| cells.day(*week, *weekday) <= today) {
+        let (day, rect) = (cells.day(week, weekday), cells.rect(week, weekday));
+        ui.ctx.cursor = Cursor::Pointer;
+        ui.painter().stroke(rect.expand(0.5), corner, 1.5, ink);
+        hint(ui, rect, &day.format("%A, %b %-d, %Y").to_string(), &summary(&totals(day)));
+        clicked = clicked.or(response.clicked().then_some(day));
+    }
+    clicked.map(Action::Day)
+}
+
+fn summary(totals: &Totals) -> Vec<String> {
+    if *totals == Totals::default() {
+        return vec!["A day off".into()];
+    }
+    vec![
         format::count(totals.prompts, "prompt"),
         format!("{} lines written", format::grouped(totals.added)),
         format!("{} tokens", format::compact(totals.tokens)),
         format!("{} shipped", format::grouped(totals.ships())),
-    ];
-    v_flex()
-        .text_xs()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(day.format("%A, %b %-d, %Y").to_string()))
-        .when(*totals == Totals::default(), |this| this.child(quiet("A day off", cx)))
-        .when(*totals != Totals::default(), |this| this.children(lines))
+    ]
 }
 
 // A month is named above the week that holds its first day.
-fn month(start: NaiveDate, week: u64) -> Div {
-    let first = (0..7).map(|offset| start + Days::new(offset)).find(|day| day.day() == 1);
-    let label = first.filter(|_| week + 2 < WEEKS).map(|day| day.format("%b").to_string()).unwrap_or_default();
-    div().h(px(16.)).text_xs().whitespace_nowrap().child(label)
+fn labels(ui: &mut Ui, cells: &Cells) {
+    for week in 0..cells.weeks.saturating_sub(2) {
+        let first = (0..7).map(|weekday| cells.day(week, weekday)).find(|day| day.day() == 1);
+        if let Some(day) = first {
+            let name = if day.month() == 1 { day.format("%Y") } else { day.format("%b") };
+            let rect = cells.rect(week, 0);
+            quiet(ui).show(ui, Rect::from_min_size(vec2(rect.min.x, rect.min.y - MONTHS), vec2(48., 14.)), &name.to_string());
+        }
+    }
+    for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
+        let rect = cells.rect(0, weekday);
+        quiet(ui).show(ui, Rect { min: vec2(rect.min.x - GUTTER, rect.min.y), max: vec2(rect.min.x, rect.max.y) }, name);
+    }
 }
 
-fn weekdays(cx: &App) -> Div {
-    let names = ["Mon", "", "Wed", "", "Fri", "", "Sun"];
-    v_flex()
-        .w(GUTTER)
-        .flex_shrink_0()
-        .h_full()
-        .gap(px(3.))
-        .pt(px(19.))
-        .children(names.map(|name| div().flex_1().flex().items_center().child(quiet(name, cx))))
-}
-
-fn legend(cx: &App) -> Div {
-    h_flex().w_full().justify_between().child(quiet("Pick a day to see only that day", cx)).child(
-        h_flex()
-            .gap(px(3.))
-            .child(quiet("Less", cx).mr_1())
-            .children((0..5).map(|level| div().size(px(11.)).rounded(px(3.)).bg(theme::heat(level, cx))))
-            .child(quiet("More", cx).ml_1()),
-    )
+fn legend(ui: &mut Ui, area: Rect) {
+    let row = Rect { min: vec2(area.min.x, area.max.y - 16.), max: area.max };
+    quiet(ui).show(ui, row, "Pick a day to see only that day");
+    let more = quiet(ui).align(Align::End).show(ui, row, "More");
+    let surface = ui.surface;
+    let start = row.max.x - more - 6. - 5. * 14.;
+    for level in 0..5 {
+        let cell = Rect::from_center_size(vec2(start + 5.5 + level as f32 * 14., row.center().y), vec2(11., 11.));
+        ui.painter().fill(cell, 3., theme::heat(level, surface));
+    }
+    quiet(ui).align(Align::End).show(ui, Rect { min: row.min, max: vec2(start - 6., row.max.y) }, "Less");
 }
 
 /// Quartiles of the busy days, so one heroic day does not wash out the rest.
@@ -171,12 +204,23 @@ impl Levels {
 
 #[cfg(test)]
 mod tests {
-    use super::Levels;
+    use super::*;
 
     #[test]
     fn levels_split_busy_days_into_quarters() {
         let levels = Levels::new([0, 1, 2, 3, 4, 5, 6, 7, 1000].into_iter());
         assert_eq!([0, 1, 2, 3, 5, 7, 1000].map(|value| levels.of(value)), [0, 1, 1, 2, 3, 4, 4]);
         assert_eq!(Levels::new([].into_iter()).of(0), 0);
+    }
+
+    #[test]
+    fn the_last_week_holds_today_and_every_cell_finds_itself() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        for width in [700., 1200., 2400.] {
+            let cells = Cells::new(rect(10., 20., width, 220.), today);
+            assert_eq!(cells.day(cells.weeks - 1, 3), today);
+            assert!(cells.all().max.x <= 10. + width + 0.1);
+            assert_eq!(cells.under(cells.rect(17, 5).center()), Some((17, 5)));
+        }
     }
 }

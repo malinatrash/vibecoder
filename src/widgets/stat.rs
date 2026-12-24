@@ -1,12 +1,11 @@
-use gpui_kit::component::{ActiveTheme, v_flex};
-use gpui_kit::*;
+use rust_glass::prelude::*;
 
-use super::quiet;
+use super::{Line, quiet};
 use crate::board::Stat;
 use crate::format;
-use crate::stats::{Period, Snapshot};
+use crate::stats::Snapshot;
 
-pub fn render(stat: Stat, snapshot: &Snapshot, cx: &App) -> AnyElement {
+pub fn show(stat: Stat, ui: &mut Ui, snapshot: &Snapshot) {
     let totals = &snapshot.totals;
     let rhythm = &snapshot.rhythm;
     let (value, caption) = match stat {
@@ -27,14 +26,10 @@ pub fn render(stat: Stat, snapshot: &Snapshot, cx: &App) -> AnyElement {
         Stat::Parallel => (format::grouped(rhythm.peak_parallel), peak(rhythm.peak_at)),
         Stat::Streak => (format::count(rhythm.streak, "day"), format!("best {}", format::count(rhythm.best_streak, "day"))),
     };
-    v_flex()
-        .size_full()
-        .justify_between()
-        .child(
-            div().text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(value),
-        )
-        .child(quiet(caption, cx))
-        .into_any_element()
+    let area = ui.max_rect;
+    let number = Rect::from_min_size(area.min, vec2(area.width(), 34.));
+    Line::new(29.).weight(Weight::Semibold).show(ui, number, &value);
+    quiet(ui).show(ui, Rect { min: vec2(area.min.x, area.max.y - 16.), max: area.max }, &caption);
 }
 
 fn per_session(prompts: i64, sessions: i64) -> String {
@@ -45,16 +40,4 @@ fn peak(at: i64) -> String {
     use chrono::{DateTime, Local};
     let at = DateTime::from_timestamp(at, 0).filter(|_| at > 0).map(|at| at.with_timezone(&Local));
     at.map_or("sessions at once".into(), |at| format!("sessions, {}", at.format("%b %-d at %H:%M")))
-}
-
-/// The label of a period, for the toolbar.
-pub fn period(period: Period) -> SharedString {
-    match period {
-        Period::Week => "7 days".into(),
-        Period::Month => "30 days".into(),
-        Period::Quarter => "90 days".into(),
-        Period::Year => "Year".into(),
-        Period::All => "All time".into(),
-        Period::Day(day) => format::day(day).into(),
-    }
 }
