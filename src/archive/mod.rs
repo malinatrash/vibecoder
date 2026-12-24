@@ -128,13 +128,24 @@ pub fn open_foreign(path: &Path) -> Result<Connection> {
         return Ok(db);
     }
     // A WAL database whose owner is closed has no -shm file to share, so read it as a snapshot.
-    let escaped = path.to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23");
-    Ok(Connection::open_with_flags(format!("file:{escaped}?immutable=1"), flags)?)
+    Ok(Connection::open_with_flags(format!("{}?immutable=1", file_uri(&path.to_string_lossy())), flags)?)
+}
+
+fn file_uri(path: &str) -> String {
+    let escaped = path.replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+    // C:\folder is written as file:///C:/folder.
+    if escaped.as_bytes().get(1) == Some(&b':') { format!("file:///{}", escaped.replace('\\', "/")) } else { format!("file:{escaped}") }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_become_uris_on_every_system() {
+        assert_eq!(file_uri("/Users/me/a#b.db"), "file:/Users/me/a%23b.db");
+        assert_eq!(file_uri(r"C:\Users\me\a.db"), "file:///C:/Users/me/a.db");
+    }
 
     #[test]
     fn the_same_event_is_stored_once_and_keeps_the_larger_usage() {

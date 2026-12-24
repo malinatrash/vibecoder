@@ -5,7 +5,7 @@ const VENDORED: [&str; 5] = ["node_modules", "vendor", "target", "dist", ".venv"
 
 /// The language of a file, or `None` for generated and vendored ones.
 pub fn of(path: &str) -> Option<String> {
-    if GENERATED.iter().any(|suffix| path.ends_with(suffix)) || path.split('/').any(|part| VENDORED.contains(&part)) {
+    if GENERATED.iter().any(|suffix| path.ends_with(suffix)) || path.split(['/', '\\']).any(|part| VENDORED.contains(&part)) {
         return None;
     }
     let extension = Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
@@ -52,6 +52,7 @@ mod tests {
         assert_eq!(of("/a/main.go").as_deref(), Some("Go"));
         assert_eq!(of("/a/api.pb.go"), None);
         assert_eq!(of("/a/node_modules/x/index.js"), None);
+        assert_eq!(of(r"C:\a\node_modules\x\index.js"), None);
         assert_eq!(of("/a/Makefile").as_deref(), Some("Other"));
     }
 }
