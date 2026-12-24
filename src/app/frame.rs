@@ -56,11 +56,11 @@ mod system {
     use rust_glass::winit::window::Window;
 
     #[derive(Default)]
-    pub struct Frame;
+    pub struct Frame {}
 
     impl Frame {
         pub fn new(_: &Window) -> Self {
-            Self
+            Self {}
         }
 
         pub fn lights(&self) -> f32 {
